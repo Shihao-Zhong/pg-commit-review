@@ -47,7 +47,7 @@ echo "Done. From now on it reviews the new commits in PostgreSQL master every da
 echo "Findings arrive as issues: https://github.com/$repo/issues"
 if [ "${started:-}" = yes ]; then
   echo "A first review is running, of $example, a commit with a known bug."
-  echo "It takes about half an hour: https://github.com/$repo/actions"
+  echo "It takes 15 to 30 minutes: https://github.com/$repo/actions"
 else
   echo "The first review did not start. Start it here: https://github.com/$repo/actions"
 fi

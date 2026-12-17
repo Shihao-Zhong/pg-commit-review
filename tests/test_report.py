@@ -97,4 +97,7 @@ assert "2 newer commits wait" in text and "Not reviewed" not in text
 got, text = day("limit", c[:3], [], dict(again=[x["sha"] for x in c[:3]], stopped="You've hit your limit", commits={}))
 assert got == ["0 findings in 0 commits, stopped early", "issue yes", "next parent of " + c[0]["short"]], got
 assert "hit your limit" in text and "No proven problem" not in text
+assert "./setup" not in text, text
+got, text = day("token", c[:3], [], dict(again=[x["sha"] for x in c[:3]], stopped="Failed to authenticate. API Error: 401", commits={}))
+assert "Run `./setup` again" in text, text
 print("ok")

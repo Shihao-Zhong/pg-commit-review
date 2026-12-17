@@ -7,12 +7,14 @@ when a test shows it.
 
 You need the [GitHub CLI](https://cli.github.com) and a Claude plan or an API key.
 
+    gh repo clone Shihao-Zhong/pg-commit-review
+    cd pg-commit-review
     ./setup
 
 It makes a private repository in your account, asks you to log in to Claude, and
 starts a first review of a commit with a known bug. After that it reviews the new
-commits once a day and opens an issue when it finds something. Nothing is ever
-sent to a mailing list.
+commits once a day and opens an issue when it finds something. GitHub may start
+the daily run some hours late. Nothing is ever sent to a mailing list.
 
 ## Or review one commit on your own machine
 
@@ -26,7 +28,7 @@ The report is a Markdown file in the current directory.
 
     gh variable set DAILY_REVIEW --body off --repo <you>/pg-post-commit-review
     ./setup                        # run it again to put in a new token
-    git pull origin main && git pull --rebase mine main && git push mine main
+    ./update                       # get the newest version of this tool
 
 ## What it does
 

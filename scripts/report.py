@@ -88,6 +88,8 @@ def write(pick, rows, run, scripts):
     w = []
     if run.get("stopped"):
         w += ["## Stopped early", "", f"The model could not be used any more: {safe(run['stopped'], 300)}", ""]
+        if re.search("authenticat|401", run["stopped"], re.I):
+            w += ["Run `./setup` again to put in a new token.", ""]
     if unfinished:
         w += ["## Not reviewed, the job failed", ""]
         w += [f"- {link(r)}" + (f" ({safe(r['why'], 300)})" if r["why"] else "") for r in unfinished] + [""]

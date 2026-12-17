@@ -1,0 +1,11 @@
+#!/bin/bash
+# Gets the newest version of this tool and puts it into your own repository.
+# Run it in the directory where you ran ./setup.
+set -euo pipefail
+cd "$(dirname "$0")"
+# Merges, because your repository has commits of its own: it records there how
+# far the reviews got.
+git pull --quiet --no-rebase --no-edit origin main
+git pull --quiet --no-rebase --no-edit mine main
+git push --quiet mine HEAD:main
+echo "Up to date."

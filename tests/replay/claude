@@ -1,0 +1,30 @@
+#!/bin/bash
+# Stands in for the model. Puts back what an earlier run left for this commit,
+# and ends with the line the real one prints. A file named "fail" in the
+# recording makes it stop with that text instead.
+prompt=$(cat)
+for step in read prove refute; do [ "$prompt" = "$(cat prompts/$step.md)" ] && break; done
+from=/replay/$(git -C pg rev-parse HEAD)
+end() { printf '{"type": "result", "subtype": "success", "is_error": %s, "total_cost_usd": 0.5, "result": "%s"}\n' "$1" "$2"; exit "$3"; }
+[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || end true "no OAuth token" 1
+[ -f "$from/fail" ] && end true "$(cat "$from/fail")" 1
+echo "{\"type\": \"system\", \"note\": \"the token is sk-ant-$(printf 'x%.0s' {1..30})\"}"
+touch "$(readlink inst/commit 2>/dev/null || echo /nowhere)/x" 2>/dev/null && end true "the build can be changed" 1
+case $step in
+  read) cp "$from"/{worksheet.md,suspicions.json} out/ || end true "no recording" 1 ;;
+  prove)
+    cp "$from"/{summary.md,outcomes.json} out/
+    for f in "$from"/findings/*/; do
+      [ -f "$f/check.sh" ] || continue
+      mkdir -p "out/findings/$(basename "$f")"
+      cp "$f"/{check.sh,finding.json} "out/findings/$(basename "$f")/"
+    done
+    # Something left running must not disturb the judge.
+    (exec -a postgres sleep 1000) & ;;
+  refute)
+    for f in "$from"/findings/*/refute.json; do
+      [ -f "$f" ] && cp "$f" "out/findings/$(basename "$(dirname "$f")")/"
+    done
+    echo "changed later" >out/summary.md ;;
+esac
+end false done 0

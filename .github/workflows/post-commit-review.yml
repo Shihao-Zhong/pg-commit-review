@@ -1,0 +1,185 @@
+name: Post-commit review
+
+# Reviews commits that are already in postgres/postgres master. It lives in its
+# own private repository, because postgres/postgres cannot run it for us and
+# because a finding may be a security problem.
+#
+# ./setup puts it there. It needs one secret, CLAUDE_CODE_OAUTH_TOKEN (from
+# "claude setup-token") or ANTHROPIC_API_KEY. The daily run stays off until the
+# repository variable DAILY_REVIEW is "on".
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      commits:
+        description: "Commit ids to review, separated by spaces. Empty means the new ones since last time."
+        default: ""
+      max:
+        description: "Most commits to review in this run"
+        default: "40"
+      thread:
+        description: "Give the model the mailing list thread. Anyone can write there, see the README."
+        type: boolean
+        default: false
+      parallel:
+        description: "How many commits to review at the same time"
+        default: "3"
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash   # with pipefail
+
+concurrency:
+  group: post-commit-review
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/postgres/postgres.git
+  REVIEW_MODEL: claude-opus-5-5
+
+jobs:
+  pick:
+    if: github.event_name == 'workflow_dispatch' || vars.DAILY_REVIEW == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      count: ${{ steps.pick.outputs.count }}
+      start_for: ${{ steps.minutes.outputs.start_for }}
+    steps:
+      - name: Refuse to run in a public repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != true ]; then
+            echo "::error::Make this repository private first. A finding may be a security problem."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Stay inside the free minutes
+        id: minutes
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIMIT: ${{ vars.MINUTES_LIMIT || '1800' }}
+        run: python3 scripts/minutes.py "$GITHUB_REPOSITORY" "$LIMIT"
+      - name: Pick commits
+        id: pick
+        env:
+          COMMITS: ${{ inputs.commits }}
+          MAX: ${{ inputs.max || '40' }}
+        run: |
+          git clone --quiet --no-checkout --filter=blob:none --single-branch --branch master "$UPSTREAM" pg
+          python3 scripts/pick.py --repo pg --state state/last-sha \
+            --commits "$COMMITS" --max "$MAX" --out pick.json
+          echo "count=$(jq '.review | length' pick.json)" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pick
+          path: pick.json
+
+  # One machine for all commits. GitHub counts machine time, and most of a review
+  # is either waiting for the model or a build that the next commit can reuse.
+  review:
+    needs: pick
+    if: needs.pick.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: pick
+          path: pick
+      - name: Make room
+        run: |
+          # The same path every time, so that ccache finds its files again.
+          sudo mkdir /srv/pcr && sudo chown "$USER" /srv/pcr
+          # Lets a debugger attach to a server of the same user.
+          sudo sysctl -q kernel.yama.ptrace_scope=0
+      - uses: actions/cache@v6
+        with:
+          path: /srv/pcr/ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+      - name: Get PostgreSQL and build the image
+        run: |
+          git clone --quiet --bare --single-branch --branch master "$UPSTREAM" /srv/pcr/git &
+          docker build --quiet --tag pcr --build-arg USER_ID="$(id -u)" - <Dockerfile
+          wait $!
+      - name: Review
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PARALLEL: ${{ inputs.parallel || '3' }}
+          START_FOR: ${{ needs.pick.outputs.start_for || '180' }}
+          THREAD: ${{ inputs.thread && '--thread' || '' }}
+        run: |
+          python3 scripts/review.py --top /srv/pcr --pick pick/pick.json \
+            --parallel "$PARALLEL" --start-for "$START_FOR" $THREAD
+      - name: How much space was used
+        if: always()
+        run: df -h / | tail -1; du -sh /srv/pcr/* | paste -sd' ' -
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results
+          path: /srv/pcr/results/
+          if-no-files-found: ignore
+
+  publish:
+    needs: [pick, review]
+    if: always() && needs.pick.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: pick
+          path: pick
+      - uses: actions/download-artifact@v8
+        if: needs.review.result != 'skipped'
+        continue-on-error: true
+        with:
+          name: results
+          path: results
+      - name: Write the report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p results
+          python3 scripts/report.py pick/pick.json results report.md | tee report.out
+          cat report.md >>"$GITHUB_STEP_SUMMARY"
+          if grep -qx 'issue yes' report.out; then
+            gh issue create --title "$(date -u +%F) $(sed -n 1p report.out)" --body-file report.md
+          fi
+      - name: Remember where to start next time
+        run: |
+          next=$(sed -n 's/^next //p' report.out)
+          if [ -z "$next" ]; then
+            echo "state stays where it is"; exit 0
+          fi
+          mkdir -p state && echo "$next" >state/last-sha
+          git add state/last-sha
+          git diff --cached --quiet && exit 0
+          git -c user.name=post-commit-review -c user.email=actions@users.noreply.github.com \
+            commit -q -m "Reviewed up to ${next:0:11}"
+          # Somebody may have pushed while the review was running.
+          git pull -q --rebase
+          git push -q

@@ -1,0 +1,53 @@
+#!/bin/bash
+# Puts this tool into a private GitHub repository of your own and turns it on.
+#
+#   ./setup [repository name]
+#
+# It can be run again, for example to put in a new token.
+set -euo pipefail
+cd "$(dirname "$0")"
+. scripts/token.sh
+name=${1:-pg-post-commit-review}
+# A commit with a bug that was fixed later, so the first report has something in it.
+example=708eb515812
+
+command -v gh >/dev/null || { echo "Install the GitHub CLI first: https://cli.github.com"; exit 1; }
+gh auth status >/dev/null 2>&1 || gh auth login
+# GitHub wants this extra permission from anyone who pushes a workflow.
+if ! gh auth status 2>&1 | grep -q "'workflow'"; then
+  echo "GitHub asks once more, for permission to add a workflow."
+  gh auth refresh --hostname github.com --scopes workflow
+fi
+repo=$(gh api user --jq .login)/$name
+
+get_token
+
+if [ ! -d .git ]; then
+  git init --quiet --initial-branch main
+  git add --all
+  git -c user.name="${USER:-me}" -c user.email="${USER:-me}@localhost" commit --quiet -m "Post-commit review"
+fi
+if gh repo view "$repo" >/dev/null 2>&1; then
+  [ "$(gh repo view "$repo" --json visibility --jq .visibility)" = PRIVATE ] \
+    || { echo "$repo exists and is not private. Give another name: ./setup <name>"; exit 1; }
+  echo "$repo is there already."
+else
+  gh repo create "$repo" --private --source . --remote mine --push
+fi
+printf %s "$token" | gh secret set "$secret" --repo "$repo"
+gh variable set DAILY_REVIEW --repo "$repo" --body on
+
+# GitHub needs a moment before it knows the workflow of a new repository.
+for _ in $(seq 20); do
+  gh workflow run post-commit-review.yml --repo "$repo" -f commits="$example" 2>/dev/null && started=yes && break
+  sleep 3
+done
+echo
+echo "Done. From now on it reviews the new commits in PostgreSQL master every day."
+echo "Findings arrive as issues: https://github.com/$repo/issues"
+if [ "${started:-}" = yes ]; then
+  echo "A first review is running, of $example, a commit with a known bug."
+  echo "It takes about half an hour: https://github.com/$repo/actions"
+else
+  echo "The first review did not start. Start it here: https://github.com/$repo/actions"
+fi

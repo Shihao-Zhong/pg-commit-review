@@ -1,0 +1,35 @@
+#!/bin/bash
+# Reviews commits on this machine, without GitHub. Needs Docker, git and python3.
+#
+#   ./review <commit>...     commits of PostgreSQL master
+#   ./review                 the newest commit
+#
+# Set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY to skip the question for it.
+# PCR_TOP is where the files go, about 3 GB. The next run reuses the build.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/scripts/token.sh"
+top=${PCR_TOP:-$HOME/.cache/pg-post-commit-review}
+
+docker info >/dev/null 2>&1 || { echo "Start Docker first."; exit 1; }
+get_token
+export "$secret=$token"
+
+mkdir -p "$top"
+echo "Getting PostgreSQL and the build tools. The first time this takes a few minutes."
+if [ ! -d "$top/git" ]; then
+  git clone --quiet --bare --single-branch --branch master https://github.com/postgres/postgres.git "$top/git.part"
+  mv "$top/git.part" "$top/git"
+fi
+git --git-dir "$top/git" fetch --quiet https://github.com/postgres/postgres.git +master:master
+docker build --quiet --tag pcr --build-arg USER_ID="$(id -u)" - <"$here/Dockerfile" >/dev/null
+
+[ $# -gt 0 ] || set -- "$(git --git-dir "$top/git" rev-parse --short=11 master)"
+report=$PWD/review-$(date +%Y-%m-%d-%H%M%S).md
+python3 "$here/scripts/pick.py" --repo "$top/git" --commits "$*" --out "$top/pick.json"
+[ ! -d "$top/results" ] || mv "$top/results" "$top/results-until-$(date +%Y-%m-%d-%H%M%S)"
+python3 "$here/scripts/review.py" --top "$top" --pick "$top/pick.json" --parallel "${PARALLEL:-3}"
+echo
+python3 "$here/scripts/report.py" "$top/pick.json" "$top/results" "$report" | head -1
+echo "Report: $report"
+echo "Tests and logs: $top/results"

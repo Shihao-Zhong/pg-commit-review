@@ -1,5 +1,6 @@
 #!/bin/bash
-# Gets the newest version of this tool and puts it into your own repository.
+# Gets the newest version of this tool and puts it into your own repository,
+# together with what you committed here, for example changed prompts.
 # Run it in the directory where you ran ./setup.
 set -euo pipefail
 cd "$(dirname "$0")"

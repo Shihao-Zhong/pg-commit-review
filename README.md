@@ -30,6 +30,26 @@ The report is a Markdown file in the current directory.
     ./setup                        # run it again to put in a new token
     ./update                       # get the newest version of this tool
 
+## Change the prompts
+
+The three steps that use a model each read one file. They are plain Markdown.
+
+- `prompts/read.md` tells it how to read a commit and what to suspect.
+- `prompts/prove.md` tells it how to test an idea.
+- `prompts/refute.md` tells it how to do the second look and how to set a severity.
+
+Edit them, and try the result on your own machine with `./review <commit>`, which
+uses the files in this directory. Then put them into your repository.
+
+    git commit -am "Change the prompts" && ./update
+
+The next run uses them. A plain `git push` is refused, because the daily run adds
+commits of its own to your repository. `./update` merges those first, and it
+keeps your changes when a new version of this tool arrives.
+
+Keep the names and the fields of the files that a prompt asks the model to write,
+such as `out/suspicions.json`, because the scripts read them.
+
 ## What it does
 
 1. **Pick.** Once a day it lists the commits since last time. All of them are
